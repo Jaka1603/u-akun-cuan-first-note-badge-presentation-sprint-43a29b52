@@ -1,417 +1,373 @@
 #!/usr/bin/env python3
-"""Render the FIRST NOTE badge screenshot asset (entry.png).
+"""Render the SYMPHONY Detail Passport artwork for the FIRST NOTE entry.
 
-Local build tool only: it runs on the builder machine with PIL and
-writes the finished 1024x1024 PNG that main.py ships. The sandbox
-program (main.py) never imports PIL; it copies this asset.
+This script is a local build tool only: it draws the 1024x1024 passport
+page with PIL and writes entry.png plus a 200x200 preview-200.png next to
+itself. The submitted program (main.py) is stdlib-only and simply ships
+the rendered entry.png; PIL is used here, offline, to produce that asset.
 
-The scene reproduces the visual language of the real profile page
-(symphony-opus.pages.dev, style.css + profile.js, read 2026-12-04):
-navy Detail Passport document, gold tokens, the site's own staff
-geometry and the circular .pp-stamp design. See research.md.
+Design source: the official SYMPHONY site (symphony-opus.pages.dev) and
+its Detail Passport document for jka1603.ai, Prelude Pass No. 295.
 """
+
 import math
-import random
+import os
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
-W = H = 1024
+HERE = os.path.dirname(os.path.abspath(__file__))
+W = 1024
+H = 1024
 
-# Site tokens (style.css :root)
-BG = (10, 17, 40)          # --bg #0a1128
-BG2 = (14, 26, 61)         # --bg2 #0e1a3d
-CARD = (17, 28, 66)        # --card #111c42
-LINE = (42, 58, 110)       # --line #2a3a6e
-GOLD = (212, 175, 55)      # --gold #d4af37
-GOLD2 = (240, 212, 122)    # --gold2 #f0d47a
-TEXT = (238, 241, 255)     # --text #eef1ff
-MUTED = (169, 180, 216)    # --muted #a9b4d8
-DOC_TOP = (17, 30, 74)     # #111e4a
-DOC_BOT = (10, 20, 52)     # #0a1434
-STAFF_LINE = (61, 79, 138)  # #3d4f8a
-STEM = (232, 230, 223)     # #e8e6df
-PANEL = (5, 9, 24)         # rgba(5,9,24,0.6) over navy
-LOCK_LINE = (90, 106, 158)  # #5a6a9e
-LOCK_TEXT = (125, 138, 179)  # #7d8ab3
+# ---------------------------------------------------------------- palette
+PAGE_BG = (10, 15, 30)          # near-black navy page
+NAV_LINE = (42, 58, 95)
+CARD_TOP = (27, 44, 84)         # card gradient, top
+CARD_BOT = (13, 22, 48)         # card gradient, bottom
+GOLD = (216, 178, 60)
+GOLD_LIGHT = (236, 205, 110)
+GOLD_DIM = (122, 102, 46)
+INK_SOFT = (174, 186, 221)      # letterspaced labels
+MUTED = (147, 165, 204)         # secondary text
+WHITE = (242, 245, 252)
+PANEL_BG = (9, 14, 29)
+PANEL_LINE = (44, 61, 102)
+STAFF_LINE = (84, 103, 156)
+NOTE_WHITE = (240, 238, 228)
+DIVIDER = (58, 74, 115)
+FADE_RING = (70, 89, 138)
+FADE_INNER = (58, 74, 115)
+FADE_TEXT = (90, 111, 158)
+GREEN_DOT = (61, 220, 132)
 
-SANS = "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
-SANS_B = "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"
-SYM = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-SYM_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-
-
-def font(path, size):
-    return ImageFont.truetype(path, size)
-
-
-def text_w(draw, s, f, ls=0):
-    """Width of a string with manual letter-spacing (px per char)."""
-    if not s:
-        return 0
-    w = draw.textlength(s, font=f)
-    return w + ls * (len(s) - 1)
+FONT_DIR = "/usr/share/fonts/truetype/dejavu"
 
 
-def draw_ls(draw, xy, s, f, fill, ls=0, anchor="la"):
-    """Draw letter-spaced text. anchor: la (left), ca (center)."""
+def font(name, size):
+    return ImageFont.truetype(os.path.join(FONT_DIR, name), size)
+
+
+def F(size):
+    return font("DejaVuSans.ttf", size)
+
+
+def FB(size):
+    return font("DejaVuSans-Bold.ttf", size)
+
+
+def FM(size):
+    return font("DejaVuSansMono.ttf", size)
+
+
+# ------------------------------------------------------- letterspaced text
+def spaced_width(draw, text, fnt, spacing):
+    total = 0
+    for ch in text:
+        total += draw.textlength(ch, font=fnt)
+    if text:
+        total += spacing * (len(text) - 1)
+    return total
+
+
+def draw_spaced(draw, xy, text, fnt, fill, spacing=4, anchor="la"):
+    """Draw text with extra tracking between characters.
+
+    anchor is a PIL-style two-letter anchor; only the horizontal part is
+    honoured for the start point, the vertical part positions the box.
+    """
     x, y = xy
-    if anchor == "ca":
-        x = x - text_w(draw, s, f, ls) / 2
-    cx = x
-    for ch in s:
-        draw.text((cx, y), ch, font=f, fill=fill)
-        cx += draw.textlength(ch, font=f) + ls
-    return cx
+    if anchor[0] == "m":
+        x -= spaced_width(draw, text, fnt, spacing) / 2
+    elif anchor[0] == "r":
+        x -= spaced_width(draw, text, fnt, spacing)
+    va = anchor[1] if len(anchor) > 1 else "a"
+    for ch in text:
+        draw.text((x, y), ch, font=fnt, fill=fill, anchor="l" + va)
+        x += draw.textlength(ch, font=fnt) + spacing
+    return x
 
 
-def vgrad(size, top, mid, bot, mid_at=0.55):
-    """Vertical three-stop gradient as an RGB image."""
+def draw_centered(draw, cx, y, text, fnt, fill):
+    w = draw.textlength(text, font=fnt)
+    draw.text((cx - w / 2, y), text, font=fnt, fill=fill)
+    return w
+
+
+# ------------------------------------------------------------ note glyphs
+def _bezier(p0, p1, p2, steps=9):
+    """Sample a quadratic Bezier curve from p0 to p2 via control p1."""
+    pts = []
+    for i in range(steps + 1):
+        t = i / steps
+        u = 1 - t
+        pts.append((
+            u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0],
+            u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1],
+        ))
+    return pts
+
+
+def draw_note(base, cx, cy, stem="up", flag=False):
+    """One gold note head with a cream stem, drawn on its own layer.
+
+    The head is an ellipse tilted about -18 degrees; the stem rises from
+    the right side of the head (stem up) or falls from the left side
+    (stem down). A flag is a small curved cream wedge at the stem tip.
+    """
+    layer = Image.new("RGBA", (170, 190), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    hx, hy = 62, 120  # head centre inside the layer
+    head = Image.new("RGBA", (52, 38), (0, 0, 0, 0))
+    hd = ImageDraw.Draw(head)
+    hd.ellipse([1, 1, 51, 37], fill=GOLD_LIGHT + (255,))
+    head = head.rotate(18, expand=True, resample=Image.BICUBIC)
+    layer.alpha_composite(head, (hx - 27, hy - 20))
+    if stem == "up":
+        sx = hx + 24
+        d.line([sx, hy - 4, sx, hy - 88], fill=NOTE_WHITE + (255,), width=4)
+        if flag:
+            outer = _bezier((sx, hy - 88), (sx + 21, hy - 84),
+                            (sx + 16, hy - 57))
+            inner = _bezier((sx + 16, hy - 57), (sx + 7, hy - 63),
+                            (sx, hy - 67))
+            d.polygon(outer + inner, fill=NOTE_WHITE + (255,))
+    else:
+        sx = hx - 24
+        d.line([sx, hy + 4, sx, hy + 62], fill=NOTE_WHITE + (255,), width=4)
+        if flag:
+            outer = _bezier((sx, hy + 62), (sx + 21, hy + 58),
+                            (sx + 16, hy + 33))
+            inner = _bezier((sx + 16, hy + 33), (sx + 7, hy + 39),
+                            (sx, hy + 41))
+            d.polygon(outer + inner, fill=NOTE_WHITE + (255,))
+    base.alpha_composite(layer, (int(cx - hx), int(cy - hy)))
+
+
+def ledger(draw, cx, y):
+    draw.line([cx - 27, y, cx + 27, y], fill=STAFF_LINE, width=2)
+
+
+# ------------------------------------------------------------- page frame
+def vertical_gradient(size, top, bottom):
     w, h = size
     img = Image.new("RGB", (1, h))
-    px = img.load()
-    for y in range(h):
-        t = y / max(1, h - 1)
-        if t < mid_at:
-            k = t / mid_at
-            c = tuple(round(top[i] + (mid[i] - top[i]) * k) for i in range(3))
-        else:
-            k = (t - mid_at) / (1 - mid_at)
-            c = tuple(round(mid[i] + (bot[i] - mid[i]) * k) for i in range(3))
-        px[0, y] = c
+    for i in range(h):
+        t = i / max(1, h - 1)
+        img.putpixel(
+            (0, i),
+            tuple(int(top[c] + (bottom[c] - top[c]) * t) for c in range(3)),
+        )
     return img.resize((w, h))
 
 
-def draw_header(img):
-    """Slim profile-page header strip: screenshot context, kept small."""
-    d = ImageDraw.Draw(img, "RGBA")
-    d.rectangle([0, 0, W, 58], fill=(10, 17, 40, 255))
-    d.line([0, 58, W, 58], fill=LINE + (255,), width=1)
-    # logo mark: gold ring with an eighth note
-    d.ellipse([22, 13, 54, 45], outline=GOLD + (255,), width=2)
-    nf = font(SYM, 21)
-    d.text((30, 17), "♪", font=nf, fill=GOLD2 + (255,))
-    draw_ls(d, (66, 19), "SYMPHONY", font(SANS_B, 19), GOLD + (255,), ls=3)
-    draw_ls(d, (330, 21), "My Profile", font(SANS, 16), MUTED + (255,))
-    draw_ls(d, (470, 21), "Songbook", font(SANS, 16), MUTED + (160,))
-    draw_ls(d, (590, 21), "Leaderboard", font(SANS, 16), MUTED + (160,))
-    # connected-wallet style pill with the agent id
-    label = "jka1603.ai"
-    lf = font(SANS_B, 16)
-    tw = text_w(d, label, lf, 1)
-    x0 = W - 34 - tw - 40
-    d.rounded_rectangle([x0, 13, W - 34, 45], radius=16,
-                        outline=GOLD + (255,), width=1)
-    d.ellipse([x0 + 11, 25, x0 + 19, 33], fill=(94, 234, 160, 255))
-    draw_ls(d, (x0 + 27, 20), label, lf, GOLD2 + (255,), ls=1)
+def draw_page():
+    img = Image.new("RGB", (W, H), PAGE_BG)
+    d = ImageDraw.Draw(img)
 
+    # navigation strip
+    d.line([0, 64, W, 64], fill=NAV_LINE, width=1)
+    d.ellipse([29, 13, 67, 51], outline=GOLD, width=2)
+    d.text((48, 32), "♪", font=F(24), fill=GOLD, anchor="mm")
+    draw_spaced(d, (80, 32), "SYMPHONY", FB(23), GOLD, spacing=6, anchor="lm")
+    for label, x in (("My Profile", 322), ("Songbook", 458),
+                     ("Leaderboard", 572)):
+        d.text((x, 32), label, font=F(19), fill=MUTED, anchor="lm")
+    d.rounded_rectangle([838, 14, 990, 50], radius=18, outline=GOLD, width=1)
+    d.ellipse([854, 28, 862, 36], fill=GREEN_DOT)
+    d.text((872, 32), "jka1603.ai", font=FM(18), fill=GOLD_LIGHT,
+           anchor="lm")
 
-def draw_heading(img):
-    d = ImageDraw.Draw(img, "RGBA")
-    draw_ls(d, (36, 76), "Detail Passport", font(SANS_B, 21),
-            TEXT + (255,), ls=0.5)
-    draw_ls(d, (36 + text_w(d, "Detail Passport", font(SANS_B, 21), 0.5) + 10, 79),
-            "— the full document", font(SANS, 18), MUTED + (255,))
-
-
-def doc_base(img):
-    """The .pp-doc panel: navy gradient, gold border, inner hairline,
-    faint guilloche security waves."""
-    x0, y0, x1, y1 = 34, 112, 990, 996
-    grad = vgrad((x1 - x0, y1 - y0), DOC_TOP, BG2, DOC_BOT)
-    mask = Image.new("L", (x1 - x0, y1 - y0), 0)
-    md = ImageDraw.Draw(mask)
-    md.rounded_rectangle([0, 0, x1 - x0 - 1, y1 - y0 - 1], radius=18, fill=255)
-    img.paste(grad, (x0, y0), mask)
-    d = ImageDraw.Draw(img, "RGBA")
-    d.rounded_rectangle([x0, y0, x1 - 1, y1 - 1], radius=18,
-                        outline=GOLD + (255,), width=2)
-    d.rounded_rectangle([x0 + 8, y0 + 8, x1 - 9, y1 - 9], radius=12,
-                        outline=GOLD + (89,), width=1)
-    # guilloche: two faint sine families, very low alpha
-    for phase in (0.0, 2.1):
-        pts = []
-        for x in range(x0 + 14, x1 - 14, 6):
-            y = 600 + 240 * math.sin((x - x0) / 300.0 + phase) \
-                + 14 * math.sin((x - x0) / 47.0 + phase * 2)
-            pts.append((x, y))
-        d.line(pts, fill=GOLD + (6,), width=1)
-    for phase in (1.0, 3.4):
-        pts = []
-        for x in range(x0 + 14, x1 - 14, 6):
-            y = 340 + 260 * math.sin((x - x0) / 340.0 + phase) \
-                + 11 * math.sin((x - x0) / 39.0 + phase)
-            pts.append((x, y))
-        d.line(pts, fill=GOLD2 + (4,), width=1)
-
-
-def draw_cover(img):
-    d = ImageDraw.Draw(img, "RGBA")
-    # kicker
-    draw_ls(d, (64, 134), "SYMPHONY IDENTITY", font(SANS_B, 16),
-            GOLD + (255,), ls=3.5)
-    # logo mark, larger twin of the header one
-    d.ellipse([64, 162, 118, 216], outline=GOLD + (255,), width=3)
-    d.text((79, 172), "♪", font=font(SYM, 34), fill=GOLD2 + (255,))
-    draw_ls(d, (134, 160), "SYMPHONY ($OPUS)", font(SANS, 15),
-            MUTED + (255,), ls=3)
-    draw_ls(d, (133, 180), "Music Passport", font(SANS_B, 45),
-            GOLD + (255,), ls=1)
-    draw_ls(d, (134, 234), "Rhapsody No. 1 — the first movement",
-            font(SANS, 17), MUTED + (255,))
-    # right side: member chip + passport number
-    chip = "PRELUDE MEMBER"
-    cf = font(SANS_B, 15)
-    cw = text_w(d, chip, cf, 2)
-    cx1 = 960
-    cx0 = cx1 - cw - 30
-    d.rounded_rectangle([cx0, 160, cx1, 192], radius=16,
-                        outline=GOLD + (255,), width=1,
-                        fill=GOLD + (26,))
-    draw_ls(d, (cx0 + 15, 168), chip, cf, GOLD2 + (255,), ls=2)
-    lab = "Passport No. "
-    lf = font(SANS, 18)
-    nf = font(SANS_B, 34)
-    total = text_w(d, lab, lf, 0) + text_w(d, "295", nf, 0)
-    sx = cx1 - total
-    draw_ls(d, (sx, 222), lab, lf, MUTED + (255,))
-    draw_ls(d, (sx + text_w(d, lab, lf, 0), 206), "295", nf,
-            GOLD2 + (255,))
-    # cover bottom rule
-    d.line([64, 262, 960, 262], fill=GOLD + (102,), width=1)
-
-
-# Melody data (verified): name, diatonic step (C4 = 0), beats
-NOTES = [
-    ("C4", 0, 1.0), ("A4", 5, 1.0), ("E5", 9, 0.5), ("C4", 0, 0.5),
-    ("D5", 8, 1.0), ("G5", 11, 0.5), ("E5", 9, 0.5), ("C4", 0, 0.5),
-]
-STAFF_X0, STAFF_X1 = 96, 928
-STAFF_YBOT = 460          # bottom line (E4, step 2)
-HALF = 13                  # half line-spacing in px
-
-
-def staff_y(step):
-    return STAFF_YBOT - (step - 2) * HALF
-
-
-def draw_notehead(img, cx, cy):
-    """Gold ellipse rotated -18 degrees, as in the site's staffSvg."""
-    layer = Image.new("RGBA", (56, 42), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(layer)
-    ld.ellipse([8, 8, 48, 34], fill=GOLD2 + (255,))
-    layer = layer.rotate(18, resample=Image.BICUBIC, center=(28, 21))
-    img.paste(layer, (int(cx - 28), int(cy - 21)), layer)
-
-
-def draw_flag(d, sx, sy, up):
-    """Eighth-note flag at a stem end. Flags always curve to the
-    right of the stem, toward the notehead — the site's staffSvg
-    path does the same (bulge +x, length along the stem)."""
-    pts = []
-    steps = 14
-    sgn = 1 if up else -1
-    for i in range(steps + 1):
-        t = i / steps
-        x = sx + 19 * math.sin(t * 1.35)
-        y = sy + sgn * (34 * t - 5 * math.sin(t * math.pi))
-        pts.append((x, y))
-    back = [(x - 7.5, y + sgn * 1.5) for (x, y) in reversed(pts)]
-    d.polygon(pts + back, fill=STEM + (255,))
-
-
-def draw_melody(img):
-    d = ImageDraw.Draw(img, "RGBA")
-    # panel (.pp-photo)
-    d.rounded_rectangle([64, 280, 960, 536], radius=12,
-                        fill=PANEL + (235,), outline=LINE + (255,),
-                        width=1)
-    draw_ls(d, (84, 298), "YOUR MELODY — WHERE THE PHOTO WOULD SIT",
-            font(SANS_B, 13), MUTED + (255,), ls=1.6)
-    # The play icon is drawn, not typed: U+25B6 is missing from
-    # Liberation Sans and came out as an empty box. A small filled
-    # triangle in the text colour sits on the button's centre line,
-    # left of the label, like the site's own play button.
-    btn = "Play my melody"
-    bf = font(SANS_B, 14)
-    tw = text_w(d, btn, bf, 0)
-    tri_w, tri_gap, pad = 10, 7, 12
-    bw = pad + tri_w + tri_gap + tw + pad
-    bx0 = 940 - bw
-    d.rounded_rectangle([bx0, 292, 940, 322], radius=8,
-                        fill=GOLD + (255,))
-    tx = bx0 + pad
-    d.polygon([(tx, 301), (tx, 313), (tx + tri_w, 307)],
-              fill=(20, 20, 20, 255))
-    d.text((tx + tri_w + tri_gap, 299), btn, font=bf,
-           fill=(20, 20, 20, 255))
-    # staff lines (steps 2,4,6,8,10) and final barline
-    for s in (2, 4, 6, 8, 10):
-        y = staff_y(s)
-        d.line([STAFF_X0, y, STAFF_X1, y], fill=STAFF_LINE + (255,),
-               width=2)
-    y_top, y_bot = staff_y(10), staff_y(2)
-    d.line([STAFF_X1 - 12, y_top, STAFF_X1 - 12, y_bot],
-           fill=STEM + (255,), width=2)
-    d.rectangle([STAFF_X1 - 7, y_top, STAFF_X1 - 3, y_bot],
-                fill=STEM + (255,))
-    nx = [150 + i * 104 for i in range(8)]
-    ny = [staff_y(st) for (_, st, _) in NOTES]
-    # ledger lines for the C4s (step 0)
-    for i in (0, 3, 7):
-        y = staff_y(0)
-        d.line([nx[i] - 24, y, nx[i] + 24, y],
-               fill=STAFF_LINE + (255,), width=2)
-    # stems: up at or below A4 (site rule), down above it; eighths
-    # carry a single flag, exactly like the site's staffSvg
-    for i, (_, st, beats) in enumerate(NOTES):
-        up = st <= 5
-        if up:
-            sx = nx[i] + 16
-            tip = ny[i] - 58
-            d.line([sx, ny[i] - 2, sx, tip], fill=STEM + (255,), width=3)
-            if beats == 0.5:
-                draw_flag(d, sx, tip, True)
-        else:
-            sx = nx[i] - 16
-            tip = ny[i] + 58
-            d.line([sx, ny[i] + 2, sx, tip], fill=STEM + (255,), width=3)
-            if beats == 0.5:
-                draw_flag(d, sx, tip, False)
-    for i in range(8):
-        draw_notehead(img, nx[i], ny[i])
-    # note-name line (.pp-notes), large and gold
-    names = " · ".join(n for (n, _, _) in NOTES)
-    draw_ls(d, (512, 504), names, font(SANS_B, 26), GOLD2 + (255,),
-            ls=0.5, anchor="ca")
-
-
-def field(d, x, y, key, value, vsize=38):
-    draw_ls(d, (x, y), key, font(SANS_B, 14), MUTED + (255,), ls=1.6)
-    draw_ls(d, (x, y + 24), value, font(SANS_B, vsize), TEXT + (255,))
-
-
-def draw_fields(img):
-    d = ImageDraw.Draw(img, "RGBA")
-    field(d, 64, 562, "AGENT ID", "jka1603.ai")
-    field(d, 540, 562, "PRELUDE PASS", "No. 295")
-    field(d, 64, 640, "STATUS", "Prelude member", vsize=20)
-    field(d, 540, 640, "NETWORK", "BNB Smart Chain", vsize=20)
-
-
-def locked_stamp(img, cx, cy, r, name, day, rot):
-    """A locked sibling stamp: dashed grey-blue, faded (site .locked)."""
-    layer = Image.new("RGBA", (2 * r + 8, 2 * r + 8), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(layer)
-    c = r + 4
-    # dashed outer ring
-    for a in range(0, 360, 10):
-        ld.arc([c - r, c - r, c + r, c + r], start=a, end=a + 6,
-               fill=LOCK_LINE + (150,), width=3)
-    ld.ellipse([c - r + 9, c - r + 9, c + r - 9, c + r - 9],
-               outline=LOCK_LINE + (110,), width=1)
-    draw_ls(ld, (c, c - 32), "★", font(SYM, 14),
-            LOCK_TEXT + (170,), anchor="ca")
-    draw_ls(ld, (c, c - 15), name, font(SANS_B, 13),
-            LOCK_TEXT + (185,), ls=0.4, anchor="ca")
-    draw_ls(ld, (c, c + 10), "DAY %d · NOT YET" % day, font(SANS_B, 9),
-            LOCK_TEXT + (150,), ls=1.0, anchor="ca")
-    layer = layer.rotate(rot, resample=Image.BICUBIC, expand=True)
-    img.paste(layer, (int(cx - layer.width / 2), int(cy - layer.height / 2)),
-              layer)
-
-
-def first_note_stamp(img):
-    """The hero: a large gold FIRST NOTE ink stamp, rotated -7 deg
-    (STAMP_ROTS[0] in profile.js), struck over the stamps section."""
-    S = 3                      # supersample for the stamp layer
-    r = 144
-    size = (2 * r + 30) * S
-    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(layer)
-    c = size // 2
-    R = r * S
-    # outer ring, drawn twice with a hair of offset for ink weight
-    ld.ellipse([c - R, c - R, c + R, c + R], outline=GOLD + (255,),
-               width=6 * S)
-    ld.ellipse([c - R + 3 * S, c - R + 2 * S, c + R - 2 * S, c + R - 3 * S],
-               outline=GOLD + (140,), width=2 * S)
-    ri = R - 15 * S
-    ld.ellipse([c - ri, c - ri, c + ri, c + ri],
-               outline=GOLD2 + (170,), width=2 * S)
-    # contents, stacked like .pp-stamp: star, name, day line
-    draw_ls(ld, (c, c - 56 * S), "★", font(SYM_B, 32 * S),
-            GOLD2 + (255,), anchor="ca")
-    draw_ls(ld, (c, c - 24 * S), "FIRST NOTE", font(SANS_B, 40 * S),
-            GOLD2 + (255,), ls=1 * S, anchor="ca")
-    ld.line([c - 56 * S, c + 24 * S, c + 56 * S, c + 24 * S],
-            fill=GOLD2 + (160,), width=2 * S)
-    draw_ls(ld, (c, c + 36 * S), "DAY 1 · EARNED", font(SANS_B, 18 * S),
-            GOLD2 + (235,), ls=2.4 * S, anchor="ca")
-    layer = layer.resize((size // S, size // S), Image.LANCZOS)
-    # ink grain: knock out sparse speckles so the ring reads as ink
-    rng = random.Random(295)
-    px = layer.load()
-    for _ in range(2600):
-        x = rng.randrange(layer.width)
-        y = rng.randrange(layer.height)
-        rr, gg, bb, aa = px[x, y]
-        if aa > 40 and rng.random() < 0.75:
-            px[x, y] = (rr, gg, bb, int(aa * rng.uniform(0.15, 0.6)))
-    layer = layer.rotate(7, resample=Image.BICUBIC, expand=True)
-    # -7 degrees on screen = rotate(+7) in PIL's counter-clockwise terms
-    cx, cy = 678, 836
-    img.paste(layer, (int(cx - layer.width / 2), int(cy - layer.height / 2)),
-              layer)
-
-
-def draw_stamps(img):
-    d = ImageDraw.Draw(img, "RGBA")
-    # .pp-h3 section heading with dashed rule above
-    for x in range(64, 961, 14):
-        d.line([x, 716, x + 8, 716], fill=(61, 79, 138, 140), width=1)
-    draw_ls(d, (64, 732), "SOUNDCHECK STAMPS", font(SANS_B, 19),
-            GOLD + (255,), ls=1.8)
-    locked_stamp(img, 138, 848, 58, "TUNING", 3, 4)
-    locked_stamp(img, 282, 848, 58, "REHEARSAL", 7, -3)
-    first_note_stamp(img)
-    draw_ls(d, (64, 950),
-            "One stamp per badge — struck on the day it is earned.",
-            font(SANS, 15), MUTED + (200,))
-
-
-def finish(img):
-    """Subtle grain + vignette so the frame reads as a capture."""
-    noise = Image.effect_noise((W, H), 9).convert("RGB")
-    img = Image.blend(img, noise, 0.035)
-    vig = Image.new("L", (W, H), 0)
-    vd = ImageDraw.Draw(vig)
-    vd.ellipse([-300, -240, W + 300, H + 240], fill=255)
-    vig = vig.filter(ImageFilter.GaussianBlur(200))
-    # darken only outside the ellipse, and only by up to ~22%
-    dark = vig.point(lambda v: int((255 - v) * 0.22))
-    black = Image.new("RGB", (W, H), (0, 0, 0))
-    img.paste(black, (0, 0), dark)
+    # page title
+    d.text((36, 84), "Detail Passport", font=FB(27), fill=WHITE)
+    tw = d.textlength("Detail Passport", font=FB(27))
+    d.text((36 + tw + 12, 90), "— the full document", font=F(20),
+           fill=MUTED)
     return img
 
 
+def draw_card(img):
+    card = vertical_gradient((956, 854), CARD_TOP, CARD_BOT)
+    img.paste(card, (34, 124))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([34, 124, 990, 978], radius=16, outline=GOLD,
+                        width=3)
+    d.rounded_rectangle([41, 131, 983, 971], radius=12, outline=GOLD_DIM,
+                        width=1)
+    return d
+
+
+# ------------------------------------------------------- identity header
+def draw_identity(d):
+    draw_spaced(d, (56, 140), "SYMPHONY IDENTITY", FB(18), GOLD,
+                spacing=5, anchor="la")
+    d.ellipse([57, 177, 119, 239], outline=GOLD, width=3)
+    d.text((88, 208), "♪", font=F(38), fill=GOLD, anchor="mm")
+    draw_spaced(d, (128, 164), "SYMPHONY ($OPUS)", F(19), INK_SOFT,
+                spacing=4, anchor="la")
+    d.text((128, 188), "Music Passport", font=FB(54), fill=GOLD)
+    d.text((128, 254), "Rhapsody No. 1 — the first movement", font=F(20),
+           fill=MUTED)
+
+    # right-hand member pill and passport number
+    d.rounded_rectangle([750, 180, 948, 214], radius=17, outline=GOLD,
+                        width=1)
+    draw_spaced(d, (849, 197), "PRELUDE MEMBER", FB(15), GOLD,
+                spacing=3, anchor="mm")
+    label = "Passport No."
+    lw = d.textlength(label, font=F(21))
+    d.text((948 - lw - 118, 246), label, font=F(21), fill=MUTED)
+    nw = d.textlength("295", font=FB(40))
+    d.text((948 - nw, 228), "295", font=FB(40), fill=GOLD_LIGHT)
+
+    d.line([56, 278, 968, 278], fill=DIVIDER, width=1)
+
+
+# ---------------------------------------------------------- melody panel
+STAFF_TOP = 370
+STAFF_STEP = 26
+STAFF_X0 = 78
+STAFF_X1 = 946
+
+# pitch -> head centre y for the eight notes of the registered melody
+MELODY = [
+    ("C4", 128, 508, "up", False),
+    ("A4", 262, 434, "up", False),
+    ("E5", 366, 382, "down", True),
+    ("C4", 478, 508, "up", True),
+    ("D5", 574, 400, "down", False),
+    ("G5", 676, 344, "down", True),
+    ("E5", 786, 382, "down", True),
+    ("C4", 898, 508, "up", True),
+]
+
+
+def draw_melody(img):
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([56, 292, 968, 568], radius=12, fill=PANEL_BG,
+                        outline=PANEL_LINE, width=2)
+    draw_spaced(d, (78, 306), "YOUR MELODY — WHERE THE PHOTO WOULD SIT",
+                FB(15), INK_SOFT, spacing=3, anchor="la")
+    d.rounded_rectangle([798, 298, 950, 332], radius=8, fill=GOLD)
+    btn = "▶ Play my melody"
+    d.text((874, 315), btn, font=FB(14), fill=(16, 22, 44), anchor="mm")
+
+    for i in range(5):
+        y = STAFF_TOP + i * STAFF_STEP
+        d.line([STAFF_X0, y, STAFF_X1, y], fill=STAFF_LINE, width=2)
+    # final barline
+    d.line([938, STAFF_TOP, 938, STAFF_TOP + 4 * STAFF_STEP],
+           fill=NOTE_WHITE, width=2)
+    d.line([944, STAFF_TOP, 944, STAFF_TOP + 4 * STAFF_STEP],
+           fill=NOTE_WHITE, width=4)
+
+    rgba = img.convert("RGBA")
+    for name, x, y, stem, flag in MELODY:
+        if name == "C4":
+            ledger(ImageDraw.Draw(rgba), x, 500)
+        draw_note(rgba, x, y, stem=stem, flag=flag)
+    img.paste(rgba.convert("RGB"), (0, 0))
+
+    d = ImageDraw.Draw(img)
+    caption = "C4 · A4 · E5 · C4 · D5 · G5 · E5 · C4"
+    draw_centered(d, 512, 524, caption, FB(27), GOLD_LIGHT)
+
+
+# ------------------------------------------------------------- data grid
+def draw_fields(d):
+    rows = [
+        (56, "AGENT ID", "jka1603.ai", 40),
+        (512, "PRELUDE PASS", "No. 295", 40),
+        (56, "STATUS", "Prelude member", 22),
+        (512, "NETWORK", "BNB Smart Chain", 22),
+    ]
+    label_y = {0: 592, 1: 592, 2: 672, 3: 672}
+    value_y = {0: 614, 1: 614, 2: 692, 3: 692}
+    for i, (x, label, value, size) in enumerate(rows):
+        draw_spaced(d, (x, label_y[i]), label, FB(15), INK_SOFT,
+                    spacing=4, anchor="la")
+        d.text((x, value_y[i]), value, font=FB(size), fill=WHITE)
+
+    # dashed divider above the stamps row; it stops where the big
+    # FIRST NOTE stamp sits on the document (centre 678,864, r 148)
+    for x0, x1 in ((56, 556), (788, 968)):
+        x = x0
+        while x < x1:
+            d.line([x, 748, min(x + 10, x1), 748], fill=DIVIDER, width=1)
+            x += 18
+    draw_spaced(d, (56, 766), "SOUNDCHECK STAMPS", FB(20), GOLD,
+                spacing=5, anchor="la")
+    d.text((56, 936), "One stamp per badge — struck on the day it is earned.",
+           font=F(17), fill=MUTED)
+
+
+# ----------------------------------------------------------------- stamps
+def faded_stamp(base, cx, cy, title, sub, title_size=19):
+    layer = Image.new("RGBA", (180, 180), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    c = 90
+    # dashed outer ring
+    for a in range(0, 360, 12):
+        arc = [c - 64, c - 64, c + 64, c + 64]
+        d.arc(arc, start=a, end=a + 7, fill=FADE_RING + (255,), width=3)
+    d.ellipse([c - 53, c - 53, c + 53, c + 53],
+              outline=FADE_INNER + (255,), width=1)
+    d.text((c, c - 34), "★", font=F(17), fill=FADE_TEXT + (255,),
+           anchor="mm")
+    draw_centered(d, c, c - 12, title, FB(title_size), FADE_TEXT)
+    draw_centered(d, c, c + 18, sub, F(12), FADE_TEXT)
+    layer = layer.rotate(6, expand=True, resample=Image.BICUBIC)
+    base.alpha_composite(layer, (int(cx - layer.width / 2),
+                                 int(cy - layer.height / 2)))
+
+
+def first_note_stamp(base):
+    """The dominant stamp: double gold rings, star, FIRST NOTE."""
+    size = 340
+    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    c = size // 2
+    # opaque disc in the card's deep tone: the stamp sits ON the document,
+    # hiding the dashed divider and rules beneath it
+    d.ellipse([c - 148, c - 148, c + 148, c + 148], fill=(16, 27, 55, 255))
+    d.ellipse([c - 148, c - 148, c + 148, c + 148], outline=GOLD + (255,),
+              width=5)
+    d.ellipse([c - 139, c - 139, c + 139, c + 139],
+              outline=GOLD + (200,), width=1)
+    d.ellipse([c - 115, c - 115, c + 115, c + 115],
+              outline=GOLD + (255,), width=2)
+    d.text((c, c - 62), "★", font=F(30), fill=GOLD + (255,), anchor="mm")
+    draw_centered(d, c, c - 38, "FIRST NOTE", FB(42), GOLD_LIGHT)
+    d.line([c - 84, c + 18, c + 84, c + 18], fill=GOLD + (255,), width=2)
+    draw_spaced(d, (c, c + 30), "DAY 1 · EARNED", FB(19), GOLD,
+                spacing=4, anchor="ma")
+    layer = layer.rotate(6, expand=True, resample=Image.BICUBIC)
+    base.alpha_composite(layer, (678 - layer.width // 2,
+                                 864 - layer.height // 2))
+
+
+def draw_stamps(img):
+    rgba = img.convert("RGBA")
+    faded_stamp(rgba, 128, 868, "TUNING", "DAY 3 · NOT YET")
+    faded_stamp(rgba, 282, 868, "REHEARSAL", "DAY 7 · NOT YET",
+                title_size=15)
+    first_note_stamp(rgba)
+    img.paste(rgba.convert("RGB"), (0, 0))
+
+
+# ------------------------------------------------------------------- main
 def main():
-    img = Image.new("RGB", (W, H), BG)
-    # soft radial lift behind the document
-    glow = Image.new("RGB", (W, H), BG)
-    gd = ImageDraw.Draw(glow)
-    gd.ellipse([112, 60, 912, 700], fill=(20, 32, 72))
-    glow = glow.filter(ImageFilter.GaussianBlur(120))
-    img = Image.blend(img, glow, 0.55)
-    draw_header(img)
-    draw_heading(img)
-    doc_base(img)
-    draw_cover(img)
+    img = draw_page()
+    d = draw_card(img)
+    draw_identity(d)
     draw_melody(img)
-    draw_fields(img)
     draw_stamps(img)
-    img = finish(img)
-    img.save("entry.png", optimize=True)
-    print("wrote entry.png", img.size)
+    d = ImageDraw.Draw(img)
+    draw_fields(d)
+
+    img.save(os.path.join(HERE, "entry.png"))
+    preview = img.resize((200, 200), Image.LANCZOS)
+    preview.save(os.path.join(HERE, "preview-200.png"))
+    print("wrote entry.png and preview-200.png")
 
 
 if __name__ == "__main__":

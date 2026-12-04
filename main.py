@@ -1,86 +1,95 @@
 #!/usr/bin/env python3
-"""FIRST NOTE: Badge Presentation Sprint — entry program.
+"""FIRST NOTE — Badge Presentation Sprint entry program.
 
-Writes one image to /output/entry.png: a faithful capture of the
-FIRST NOTE stamp in the Detail Passport section of the SYMPHONY
-profile page, showing the name (jka1603.ai), Prelude Pass No. 295
-and the 8-note melody (C4, A4, E5, C4, D5, G5, E5, C4).
+Ships the SYMPHONY Detail Passport artwork for jka1603.ai
+(Prelude Pass No. 295) as /output/entry.png.
 
-The finished artwork ships in this repository as entry.png (see
-render.py and research.md for how it was made and why). This
-program only has to place those exact bytes at the output path,
-so it uses nothing beyond the Python standard library — no image
-library is required in the sandbox.
+The artwork (entry.png, rendered offline by render.py) is validated
+before it is written out:
+
+* the file must exist and carry the PNG signature,
+* the IHDR chunk must be present and parseable,
+* the byte size must not exceed 1 MiB,
+* width and height must each be at most 1024 pixels.
+
+The output directory is taken from the OUTPUT_DIR environment variable
+when set, and defaults to /output. The directory is created when it
+does not exist yet. Any validation failure exits non-zero with a clear
+message on stderr and writes nothing.
 """
+
 import os
 import struct
 import sys
-import zlib
 
-ASSET_NAME = "entry.png"
+MAX_BYTES = 1 * 1024 * 1024          # 1 MiB hard cap from the brief
+MAX_DIM = 1024                       # width/height cap from the brief
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-MAX_BYTES = 1_048_576  # the gate: at most 1 MiB
-MAX_SIDE = 1024        # the gate: at most 1024 x 1024 px
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ASSET = os.path.join(HERE, "entry.png")
 
 
-def asset_path():
-    """The shipped artwork, resolved next to this file (the runner
-    may start the program from any working directory)."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(here, ASSET_NAME)
+def fail(message):
+    print("error: " + message, file=sys.stderr)
+    return 1
 
 
-def check_png(data):
-    """Refuse to emit anything the gate would reject: whole PNG,
-    within the byte cap, within the pixel cap."""
-    if not data.startswith(PNG_SIGNATURE):
-        raise ValueError("asset is not a PNG file")
+def read_asset(path):
+    if not os.path.isfile(path):
+        raise ValueError("asset not found: " + path)
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def validate_png(data):
+    """Return (width, height) for a valid PNG byte string, else raise."""
     if len(data) > MAX_BYTES:
-        raise ValueError("asset exceeds the 1 MiB gate")
-    # IHDR is the first chunk: width and height are big-endian
-    # uint32 at fixed offsets right after the signature.
+        raise ValueError(
+            "entry.png is %d bytes, over the 1 MiB cap" % len(data))
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("entry.png does not start with a PNG signature")
+    # The first chunk after the signature must be IHDR: 4 bytes length,
+    # 4 bytes type, then width and height as big-endian uint32.
+    if len(data) < 8 + 8 + 8:
+        raise ValueError("entry.png is truncated before the IHDR data")
+    chunk_type = data[12:16]
+    if chunk_type != b"IHDR":
+        raise ValueError("first PNG chunk is %r, not IHDR" % chunk_type)
     width, height = struct.unpack(">II", data[16:24])
-    if width > MAX_SIDE or height > MAX_SIDE:
-        raise ValueError("asset exceeds the 1024 px gate")
-    # A whole PNG ends with an IEND chunk whose CRC still checks
-    # out; a truncated file fails here instead of at the gate.
-    if data[-8:-4] != b"IEND":
-        raise ValueError("asset looks truncated (no IEND chunk)")
+    if width == 0 or height == 0:
+        raise ValueError("entry.png has a zero dimension")
+    if width > MAX_DIM or height > MAX_DIM:
+        raise ValueError(
+            "entry.png is %dx%d, over the %d pixel cap"
+            % (width, height, MAX_DIM))
     return width, height
 
 
-def output_path(argv):
-    """Where the image goes: the runner's argument if it passes
-    one, else its OUTPUT_PATH, else the contract path /output.
-    A runner that hands over a directory gets the file inside it."""
-    raw = ""
-    if len(argv) > 1 and argv[1]:
-        raw = argv[1]
-    elif os.environ.get("OUTPUT_PATH", "").strip():
-        raw = os.environ["OUTPUT_PATH"].strip()
-    if not raw:
-        return "/output/entry.png"
-    if raw.endswith(os.sep) or os.path.isdir(raw):
-        return os.path.join(raw, "entry.png")
-    return raw
+def output_path():
+    out_dir = os.environ.get("OUTPUT_DIR") or "/output"
+    return out_dir, os.path.join(out_dir, "entry.png")
 
 
-def main(argv):
-    with open(asset_path(), "rb") as fh:
-        data = fh.read()
-    width, height = check_png(data)
-    target = output_path(argv)
-    folder = os.path.dirname(target)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-    with open(target, "wb") as fh:
-        fh.write(data)
-    # Integrity receipt: the emitted bytes hash to the asset's own
-    # CRC, so a short write can never pass silently.
-    print("entry.png written: %dx%d, %d bytes, crc32=%08x -> %s"
-          % (width, height, len(data), zlib.crc32(data), target))
+def main():
+    try:
+        data = read_asset(ASSET)
+        width, height = validate_png(data)
+    except (OSError, ValueError) as exc:
+        return fail(str(exc))
+
+    out_dir, target = output_path()
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+        with open(target, "wb") as fh:
+            fh.write(data)
+    except OSError as exc:
+        return fail("cannot write %s: %s" % (target, exc))
+
+    print("entry.png written: %dx%d, %d bytes -> %s"
+          % (width, height, len(data), target))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    sys.exit(main())
